@@ -384,8 +384,8 @@ Load an C<.onnx> model file into a C<PDL::ML::Engine::ONNX> runner object.
 
     my $eng = PDL::ML::Engine::ONNX->load(
         $path,
-        device  => 'auto', # 'auto', 'cpu', 'cuda', 'coreml', 'metal', 'mps'
-        threads => 0,
+        device  => 'auto', # 'auto', 'cpu', 'cuda', 'coreml', 'metal', 'mps', 'ane'
+        threads => 0,      # the default is 1 with CoreML, otherwise 0
         coreml  => {
             model_format  => 'MLProgram', # or 'NeuralNetwork'
             compute_units => 'ALL',       # or 'CPUAndGPU', 'CPUAndNeuralEngine', 'CPUOnly'
@@ -400,7 +400,19 @@ available or the model cannot be loaded.
 C<cuda> does not add the CUDA provider to the session yet, so the model runs on
 the CPU although L</device> returns C<cuda:0>.
 
-C<threads> is as for L</load_session>.
+C<ane> asks for the Apple Neural Engine. It is C<coreml> with C<compute_units>
+set to C<CPUAndNeuralEngine>, unless C<coreml> gives another C<compute_units>.
+B<Use it with an fp16 model.> The Neural Engine computes in half precision, and
+Core ML runs the fp32 operations of an ML Program on the CPU instead, without a
+message. This can be slower than C<cpu>, and L</device> still returns C<ane:0>.
+On an M5 Pro, a model of ten convolutions took 22.6 ms as fp32, all on the CPU,
+and 1.45 ms as fp16 on the Neural Engine. To see whether the Neural Engine is in
+use, look at C<ANE Power> in the output of
+C<sudo powermetrics --samplers ane_power>.
+
+C<threads> is as for L</load_session>, but its default is 1 when CoreML is used.
+With more threads, those of ONNX Runtime can keep the CPU busy while they wait
+for Core ML, if some operations of the model stay on the CPU.
 
 When CoreML is selected (or auto-selected on macOS), C<ModelFormat> defaults to
 C<MLProgram> (via C<SessionOptionsAppendExecutionProvider> on ONNX Runtime 1.21+
@@ -518,7 +530,8 @@ Return the name of the device that was chosen when the model was loaded.
 
     my $device = $eng->device;
 
-C<cpu>, C<cuda:0>, or C<coreml:0>. See L</load> about C<cuda:0>.
+C<cpu>, C<cuda:0>, C<coreml:0>, or C<ane:0>. See L</load> about C<cuda:0> and
+C<ane:0>.
 
 =head2 device_used
 
@@ -547,8 +560,8 @@ List the devices that ONNX Runtime was built for.
 
     my @devices = PDL::ML::Engine::ONNX->available_devices;
 
-C<cuda> and C<coreml> if their providers are present, and always C<cpu>, in that
-order. This does not check that the hardware is there.
+C<cuda> if its provider is present, C<coreml> and C<ane> if the CoreML provider
+is, and always C<cpu>, in that order. This does not check that the hardware is there.
 
 =head2 engine_name
 
