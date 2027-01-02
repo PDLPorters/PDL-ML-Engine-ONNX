@@ -9,4 +9,5 @@ lib/PDL/ML/Engine/ONNX.pm
 lib/PDL/ML/Engine/ONNX.xs
 t/02-compliance.t
 t/03-device-used.t
+t/04-ane-fp32-warning.t
 t/pdldoc.t
