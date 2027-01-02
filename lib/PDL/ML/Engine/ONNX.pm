@@ -3,7 +3,7 @@ package PDL::ML::Engine::ONNX;
 use strict;
 use warnings;
 use Exporter     qw(import);
-use Carp         qw(croak);
+use Carp         qw(carp croak);
 use Scalar::Util qw(blessed);
 use XSLoader;
 
@@ -150,6 +150,60 @@ sub available_devices {
     return @devs;
 }
 
+# An ONNX file is a protobuf message. This table leads to the data_type of each
+# weight: ModelProto.graph (7) holds GraphProto.initializer (5), and GraphProto.node
+# (1) holds NodeProto.attribute (5) with AttributeProto.t (5), as in a Constant node.
+my $TENSOR_FIELDS = { 2 => 'data_type' };
+my $MODEL_FIELDS  = { 7 => { 1 => { 5 => { 5 => $TENSOR_FIELDS } }, 5 => $TENSOR_FIELDS } };
+
+sub _read_varint {
+    my ($fh) = @_;
+    my ($value, $shift) = (0, 0);
+    while ($shift < 70) {
+        my $byte = ord(getc($fh) // return undef);
+        $value |= ($byte & 0x7F) << $shift if $shift < 63;
+        return $value if $byte < 0x80;
+        $shift += 7;
+    }
+    return undef;
+}
+
+# Collect the data types of the weights in %$seen. The values of the weights are
+# skipped. Returns false if the bytes up to $end are not a protobuf message.
+sub _scan_weight_types {
+    my ($fh, $end, $fields, $seen) = @_;
+    while (tell($fh) < $end) {
+        my $key    = _read_varint($fh) // return 0;
+        my $wanted = $fields->{ $key >> 3 };
+        my $wire   = $key & 7;
+        if ($wire == 0) {
+            my $value = _read_varint($fh) // return 0;
+            $seen->{$value} = 1 if defined $wanted && !ref $wanted;
+            next;
+        }
+        my $len = $wire == 2 ? _read_varint($fh) : $wire == 1 ? 8 : $wire == 5 ? 4 : undef;
+        return 0 unless defined $len && $len >= 0 && $len <= $end - tell($fh);
+        if ($wire == 2 && ref $wanted) {
+            _scan_weight_types($fh, tell($fh) + $len, $wanted, $seen) or return 0;
+        } elsif ($len < 4096) {    # faster than seek, which drops the buffer
+            read($fh, my $skipped, $len) == $len or return 0;
+        } else {
+            seek($fh, $len, 1) or return 0;
+        }
+    }
+    return tell($fh) == $end;
+}
+
+# True if the model has fp32 weights and no fp16 weights. False if in doubt.
+sub _has_only_fp32_weights {
+    my ($path) = @_;
+    local $!;
+    open my $fh, '<:raw', $path or return 0;
+    my %seen;
+    _scan_weight_types($fh, -s $fh, $MODEL_FIELDS, \%seen) or return 0;
+    return $seen{1} && !$seen{10} ? 1 : 0;    # TensorProto.DataType: FLOAT, FLOAT16
+}
+
 sub load {
     my ($class, $path, %opts) = @_;
     croak 'Usage: PDL::ML::Engine::ONNX->load($path, %opts)'
@@ -201,6 +255,12 @@ sub load {
     my $coreml_opts = defined $raw_coreml ? _normalize_coreml_opts($raw_coreml) : undef;
     my $threads     = exists $opts{threads} ? $opts{threads} : ($use_coreml ? 1 : 0);
     my $sess        = load_session($path, $threads, $use_coreml, $use_coreml ? $raw_coreml : undef);
+    carp "device => 'ane': '$path' has fp32 weights and no fp16 weights, so Core ML is likely "
+        . 'to run it on the CPU. Use an fp16 model for the Neural Engine'
+        if $ane_mode
+        && !(ref($opts{coreml}) eq 'HASH' && exists $opts{coreml}{compute_units})
+        && $coreml_opts->{ModelFormat} eq 'MLProgram'
+        && _has_only_fp32_weights($path);
     return bless {
         _session => $sess,
         path     => $path,
@@ -403,8 +463,10 @@ the CPU although L</device> returns C<cuda:0>.
 C<ane> asks for the Apple Neural Engine. It is C<coreml> with C<compute_units>
 set to C<CPUAndNeuralEngine>, unless C<coreml> gives another C<compute_units>.
 B<Use it with an fp16 model.> The Neural Engine computes in half precision, and
-Core ML runs the fp32 operations of an ML Program on the CPU instead, without a
-message. This can be slower than C<cpu>, and L</device> still returns C<ane:0>.
+Core ML runs the fp32 operations of an ML Program on the CPU instead. This can be
+slower than C<cpu>, and L</device> still returns C<ane:0>. C<load> warns if the
+model has fp32 weights and no fp16 weights, unless C<coreml> gives
+C<compute_units>, or C<NeuralNetwork> as the C<model_format>.
 On an M5 Pro, a model of ten convolutions took 22.6 ms as fp32, all on the CPU,
 and 1.45 ms as fp16 on the Neural Engine. To see whether the Neural Engine is in
 use, look at C<ANE Power> in the output of

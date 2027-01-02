@@ -2,6 +2,7 @@ Revision history for PDL-ML-Engine-ONNX
 
 {{$NEXT}}
     - Document device => 'ane', which needs an fp16 model, and the default of threads with CoreML.
+    - Warn when device => 'ane' is given a model with fp32 weights and no fp16 weights, which Core ML runs on the CPU.
 
 0.019  2026-12-30
     - Add device => 'ane' (defaulting CoreML compute_units => 'CPUAndNeuralEngine') and default threads => 1 when CoreML is enabled.
